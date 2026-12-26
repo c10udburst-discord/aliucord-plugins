@@ -1,3 +1,4 @@
+// Attribution Notice: Nyx modified Cloudburst’s TextReplace outgoing hook. OSL 3.0.
 package cloudburst.plugins.textreplace
 
 import android.graphics.drawable.Drawable
@@ -12,8 +13,6 @@ import android.content.Context
 import android.widget.FrameLayout
 import com.aliucord.utils.ReflectUtils
 import com.aliucord.api.SettingsAPI
-import com.discord.widgets.chat.MessageContent
-import com.discord.widgets.chat.MessageManager
 import com.discord.stores.StoreStream
 import com.discord.api.premium.PremiumTier
 
@@ -23,11 +22,6 @@ import cloudburst.plugins.textreplace.ui.ReplacerSettings
 @AliucordPlugin
 class TextReplace : Plugin() {
     lateinit var pluginIcon: Drawable
-    private val textContentField =
-    MessageContent::class.java.getDeclaredField("textContent").apply {
-        isAccessible = true
-    }
-
     init {
         settingsTab = SettingsTab(ReplacerSettings::class.java)
     }
@@ -61,25 +55,50 @@ class TextReplace : Plugin() {
             }})
         }
 
-        with(com.discord.widgets.chat.input.ChatInputViewModel::class.java) {
-            patcher.patch(getDeclaredMethod("sendMessage", Context::class.java, MessageManager::class.java, MessageContent::class.java, List::class.java, Boolean::class.javaPrimitiveType, Function1::class.java), PreHook { callFrame -> try {
-                //val isNitro = StoreStream.getUsers().me.premiumTier == PremiumTier.TIER_2
-                val messageContent = callFrame.args[2] as MessageContent?
-                if (messageContent == null) return@PreHook
-                var content = textContentField.get(messageContent) as String? ?:""
-                if (content == "") return@PreHook
+        // Android shares bypass ChatInputViewModel. Change the String arguments directly
+        // so each send path receives the new text without modifying a final field.
+        fun outgoing(contentIndex: Int, retryIndex: Int? = null) = PreHook { callFrame ->
+            try {
+                val args = callFrame.args
+                if (retryIndex != null && args[retryIndex] != null) return@PreHook
+                var content = args[contentIndex] as? String ?: return@PreHook
+                if (content.isEmpty()) return@PreHook
                 for (rule in TextReplace.replacementRules) {
-                    if (!rule.matchUnsent) continue
-                    if (rule.matches(content)) {
-                        content = rule.replace(content)
-                    }
+                    if (rule.matchUnsent && rule.matches(content)) content = rule.replace(content)
                 }
-                textContentField.set(messageContent, content) //textContentField.set(messageContent, content.take(if (isNitro) 4000 else 2000))
-                return@PreHook
+                args[contentIndex] = content
             } catch (ignored: Throwable) {
                 logger.error(ignored)
-            }})
+            }
         }
+
+        patcher.patch(
+            com.discord.stores.StoreMessages::class.java.getDeclaredMethod(
+                "sendMessage", Long::class.javaPrimitiveType!!, com.discord.models.user.User::class.java,
+                String::class.java, List::class.java, List::class.java, List::class.java,
+                com.discord.api.message.MessageReference::class.java,
+                com.discord.api.message.allowedmentions.MessageAllowedMentions::class.java,
+                com.discord.api.application.Application::class.java, com.discord.api.activity.Activity::class.java,
+                com.discord.api.message.activity.MessageActivity::class.java,
+                Long::class.javaObjectType, Long::class.javaObjectType, Int::class.javaObjectType,
+                com.discord.utilities.captcha.CaptchaHelper.CaptchaPayload::class.java
+            ), outgoing(contentIndex = 2, retryIndex = 13)
+        )
+        patcher.patch(
+            com.discord.widgets.chat.MessageManager::class.java.getDeclaredMethod(
+                "editMessage", Long::class.javaPrimitiveType!!, Long::class.javaPrimitiveType!!,
+                String::class.java, Function2::class.java, Int::class.javaObjectType
+            ), outgoing(contentIndex = 2)
+        )
+        patcher.patch(
+            com.discord.widgets.forums.ForumPostCreateManager::class.java.getDeclaredMethod(
+                "createForumPostWithMessage", Context::class.java, com.discord.widgets.chat.MessageManager::class.java,
+                Long::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!, String::class.java,
+                com.discord.stores.StoreThreadDraft.ThreadDraftState::class.java,
+                com.discord.widgets.chat.MessageManager.AttachmentsRequest::class.java,
+                Function2::class.java, Function2::class.java
+            ), outgoing(contentIndex = 4)
+        )
 
         with(com.discord.api.message.embed.MessageEmbed::class.java) {
             patcher.patch(getDeclaredMethod("j"), Hook { callFrame -> try {
